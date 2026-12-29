@@ -1,0 +1,1095 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Balanced Sample Randomization</title>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.0/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <style>
+    :root {
+      --primary: #2563eb;
+      --primary-dark: #1d4ed8;
+      --bg: #f3f4f6;
+      --panel: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --success: #10b981;
+      --danger: #ef4444;
+      --info-bg: #eff6ff;
+      --info-text: #1e40af;
+      --info-border: #bfdbfe;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: var(--primary);
+      color: #fff;
+      padding: 1rem 1.5rem;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.12);
+    }
+    header h1 { margin: 0; font-size: 1.4rem; }
+    main { max-width: 1400px; margin: 0 auto; padding: 1rem 1.5rem 3rem; }
+    .tabs { display: flex; gap: 0.5rem; margin: 1rem 0; border-bottom: 2px solid var(--border); }
+    .tab {
+      padding: 0.75rem 1.25rem;
+      background: transparent;
+      border: none;
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--muted);
+      border-bottom: 3px solid transparent;
+      transition: all 0.2s;
+    }
+    .tab.active { color: var(--primary); border-bottom-color: var(--primary); }
+    .tab:disabled { opacity: 0.5; cursor: not-allowed; }
+    .section { display: none; background: var(--panel); padding: 1.5rem; border-radius: 0.75rem; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+    .section.active { display: block; }
+    .card { background: #fff; border: 1px solid var(--border); border-radius: 0.6rem; padding: 1rem; margin-top: 1rem; }
+    .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin: 1rem 0; }
+    label { font-weight: 600; font-size: 0.9rem; color: var(--muted); display: block; margin-bottom: 0.3rem; }
+    input[type="file"], input[type="number"], select, button, input[type="text"] {
+      font: inherit;
+      padding: 0.55rem 0.75rem;
+      border-radius: 0.4rem;
+      border: 1px solid var(--border);
+      width: 100%;
+    }
+    button {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+      cursor: pointer;
+      font-weight: 600;
+      transition: background 0.2s, transform 0.1s;
+      width: auto;
+    }
+    button:hover:not(:disabled) { background: var(--primary-dark); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-secondary { background: #fff; color: var(--text); border-color: var(--border); }
+    .btn-secondary:hover:not(:disabled) { background: #f9fafb; }
+    .btn-success { background: var(--success); border-color: var(--success); }
+    .btn-success:hover:not(:disabled) { background: #059669; }
+    .btn-danger { background: var(--danger); border-color: var(--danger); }
+    .btn-danger:hover:not(:disabled) { background: #dc2626; }
+    .preview-table { max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: 0.4rem; margin-top: 0.75rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { padding: 0.45rem 0.65rem; border-bottom: 1px solid var(--border); text-align: left; }
+    th { background: #f9fafb; font-weight: 600; position: sticky; top: 0; z-index: 1; }
+    tr:hover { background: #f9fafb; }
+    .checkboxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 0.5rem; margin-top: 0.5rem; }
+    .checkboxes label { display: flex; align-items: center; gap: 0.4rem; font-weight: 400; color: var(--text); cursor: pointer; }
+    .checkboxes input { width: auto; margin: 0; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0.75rem; margin: 1rem 0; }
+    .metric { background: #f9fafb; border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.75rem; text-align: center; }
+    .metric .value { font-size: 1.5rem; font-weight: 700; color: var(--primary); }
+    .metric .label { font-size: 0.8rem; color: var(--muted); text-transform: uppercase; }
+    .subtabs { display: flex; gap: 0.25rem; flex-wrap: wrap; margin: 1rem 0; }
+    .subtab { background: #f3f4f6; border: 1px solid var(--border); border-radius: 0.4rem; padding: 0.5rem 0.9rem; cursor: pointer; font-weight: 600; }
+    .subtab.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .plate-panel { display: none; }
+    .plate-panel.active { display: block; }
+    .grid-canvas { display: block; margin: 1rem 0; border: 1px solid var(--border); border-radius: 0.4rem; background: #fff; max-width: 100%; height: auto; }
+    .legend { display: flex; gap: 0.75rem; flex-wrap: wrap; margin: 0.5rem 0; font-size: 0.85rem; align-items: center; }
+    .legend-item { display: flex; align-items: center; gap: 0.3rem; }
+    .dot { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(0,0,0,0.15); }
+    .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 1rem; margin-top: 1rem; }
+    .chart-box { background: #fff; border: 1px solid var(--border); border-radius: 0.6rem; padding: 0.75rem; }
+    .chart-box h4 { margin: 0 0 0.5rem; font-size: 0.95rem; color: var(--text); }
+    .chart-wrapper { position: relative; height: 280px; width: 100%; }
+    .hidden { display: none !important; }
+    .alert { padding: 0.75rem 1rem; border-radius: 0.4rem; margin-top: 0.75rem; font-size: 0.9rem; }
+    .alert-info { background: var(--info-bg); border: 1px solid var(--info-border); color: var(--info-text); }
+    .alert-success { background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; }
+    .alert-danger { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+    .status { font-weight: 700; }
+    .toggle { display: inline-flex; background: #e5e7eb; border-radius: 0.4rem; padding: 0.2rem; }
+    .toggle button { background: transparent; color: var(--text); border: none; }
+    .toggle button.active { background: #fff; color: var(--primary); box-shadow: 0 1px 2px rgba(0,0,0,0.1); }
+    .scroll-table { max-height: 400px; overflow: auto; border: 1px solid var(--border); border-radius: 0.4rem; margin-top: 0.75rem; }
+    .helper { font-size: 0.85rem; color: var(--muted); margin-top: 0.25rem; }
+    .center { text-align: center; }
+    .actions { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-top: 1rem; }
+    .canvas-wrap { overflow: auto; }
+    
+    .instruction-list { font-size: 0.9rem; color: var(--text); margin: 0.5rem 0 0; padding-left: 1.5rem; }
+    .instruction-list li { margin-bottom: 0.3rem; }
+  </style>
+</head>
+<body>
+  <header><h1>Balanced Sample Randomization</h1></header>
+  <main>
+    <div class="tabs" id="mainTabs">
+      <button class="tab active" data-tab="dataTab" onclick="switchTab('dataTab')">1. Data</button>
+      <button class="tab" data-tab="configTab" id="tabConfig" disabled onclick="switchTab('configTab')">2. Configuration</button>
+      <button class="tab" data-tab="resultsTab" id="tabResults" disabled onclick="switchTab('resultsTab')">3. Results</button>
+    </div>
+
+    <section id="dataTab" class="section active">
+      <h2>Load Data</h2>
+      
+      <div class="alert alert-info">
+        <strong>Input Spreadsheet Requirements:</strong>
+        <ul class="instruction-list">
+          <li><strong>One row per sample:</strong> Each spreadsheet row should represent a single biological sample.</li>
+          <li><strong>Unique ID:</strong> Have at least one column identifying the sample (e.g., <i>Sample_ID</i>, <i>SampleID</i>).</li>
+          <li><strong>Pairing (Optional):</strong> If some samples must run on the same Chip, include a pairing column.</li>
+          <li><strong>Balancing Variables:</strong> Include columns with the clinical or technical data you want to balance.</li>
+          <li>Supported formats: <strong>.xlsx, .xls, .csv</strong></li>
+        </ul>
+      </div>
+
+      <div class="toggle" style="margin-top:1rem">
+        <button id="btnDemo" class="active" onclick="setDataSource('demo')">Sample Data</button>
+        <button id="btnUpload" onclick="setDataSource('upload')">Upload File</button>
+      </div>
+
+      <div id="demoControls" style="margin-top:1rem">
+        <div class="card">
+          <h3>Virtual Data Generator</h3>
+          <p class="helper" style="margin-top: 0;">Generate a fictitious dataset to test the balancing algorithm.</p>
+          <div class="form-row" style="align-items: flex-end;">
+            <div>
+              <label>Number of Samples</label>
+              <input type="number" id="demoTotal" value="96" min="8" max="1000" />
+            </div>
+            <div>
+              <label>Paired Samples (%)</label>
+              <input type="number" id="demoPairs" value="50" min="0" max="100" />
+            </div>
+            <div>
+              <button onclick="generateExampleData()">Generate Virtual Spreadsheet</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="uploadControls" class="hidden" style="margin-top:1rem">
+        <div class="card">
+          <label>Select a file from your computer</label>
+          <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" onchange="handleFileUpload(event)" style="margin-top: 0.5rem;" />
+        </div>
+      </div>
+
+      <div id="dataPreview" class="hidden">
+        <div class="card">
+          <div class="actions" style="justify-content:space-between; align-items:center;">
+            <span class="status">Data Preview</span>
+            <span id="previewCount" class="helper"></span>
+          </div>
+          <div class="preview-table"><table id="previewTable"><thead></thead><tbody></tbody></table></div>
+        </div>
+      </div>
+
+      <div class="actions" style="justify-content:flex-end">
+        <button id="btnNextToConfig" disabled onclick="goToConfig()">Next: Configuration →</button>
+      </div>
+    </section>
+
+    <section id="configTab" class="section">
+      <h2>Configuration</h2>
+
+      <div class="card">
+        <h3>Illumina Platform</h3>
+        <div class="form-row">
+          <div>
+            <label for="platformSelect">BeadChip Type</label>
+            <select id="platformSelect">
+              <option value="8">EPIC (8 positions: 8 rows × 1 col)</option>
+              <option value="24" selected>GSA/Methylation (24 positions: 12 rows × 2 col)</option>
+              <option value="48">MSA (48 positions: 16 rows × 3 col)</option>
+            </select>
+          </div>
+          <div>
+            <label for="iterationsInput">Numerical Optimization Iterations</label>
+            <input id="iterationsInput" type="number" min="1" max="2000000" step="1000" value="2000" />
+            <div id="iterSuggestion" class="helper"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="card" style="margin-top: 0;">
+          <h3>Identification Column (Sample ID)</h3>
+          <label for="sampleIdSelect">Select the column that identifies each sample</label>
+          <select id="sampleIdSelect" onchange="handleColumnChange()"></select>
+          <div class="helper">Shown in charts, grid, and exported spreadsheets.</div>
+        </div>
+
+        <div class="card" style="margin-top: 0;">
+          <h3>Analytical Pairing Column</h3>
+          <label for="pairIdSelect">Select the column (optional)</label>
+          <select id="pairIdSelect" onchange="handleColumnChange()"></select>
+          <div class="helper">Linked samples will be allocated to the same Chip.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Balancing Covariates</h3>
+        <p class="helper" style="margin-top: 0;">Select the categorical or continuous variables the algorithm should homogenize across chips.</p>
+        <div id="balanceCheckboxes" class="checkboxes"></div>
+      </div>
+
+      <div class="card">
+        <h3>Run Summary</h3>
+        <div id="configSummary" class="metrics"></div>
+      </div>
+
+      <div class="actions" style="justify-content:space-between">
+        <button class="btn-secondary" onclick="switchTab('dataTab')">← Back</button>
+        <button id="btnRun" onclick="runRandomization()">Run Allocation</button>
+      </div>
+    </section>
+
+    <section id="resultsTab" class="section">
+      <h2>Allocation Results</h2>
+      <div id="resultMetrics" class="metrics"></div>
+
+      <div class="subtabs" id="plateSubtabs"></div>
+      <div id="platePanels"></div>
+
+      <div class="actions" style="justify-content:space-between; margin-top:1.5rem;">
+        <button class="btn-secondary" onclick="switchTab('configTab')">← Redo Configuration</button>
+        <div id="exportButtons" style="display:flex; gap:0.75rem; flex-wrap:wrap;"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let rawData = [];
+    let allColumns = [];
+    let pairIdColumn = null;
+    let sampleIdColumn = null;
+    let balanceVars = [];
+    let nArrays = 24; 
+    let iterations = 2000;
+    let randomizationResult = null;
+    let chartRegistry = [];
+
+    const PALETTE = [
+      "#2563eb", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899",
+      "#06b6d4", "#84cc16", "#f97316", "#6366f1", "#14b8a6", "#d946ef",
+      "#64748b", "#e11d48", "#0ea5e9", "#22c55e", "#a855f7", "#f43f5e"
+    ];
+
+    function switchTab(id) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+      const activeTab = document.querySelector(`.tab[data-tab="${id}"]`);
+      if (activeTab) activeTab.classList.add('active');
+      const activeSection = document.getElementById(id);
+      if (activeSection) activeSection.classList.add('active');
+      
+      if (id === 'resultsTab' && randomizationResult) renderAllPlates();
+    }
+
+    function setDataSource(source) {
+      document.getElementById('btnDemo').classList.toggle('active', source === 'demo');
+      document.getElementById('btnUpload').classList.toggle('active', source === 'upload');
+      document.getElementById('demoControls').classList.toggle('hidden', source !== 'demo');
+      document.getElementById('uploadControls').classList.toggle('hidden', source !== 'upload');
+      if (source === 'demo') {
+        rawData = [];
+        allColumns = [];
+        document.getElementById('dataPreview').classList.add('hidden');
+        document.getElementById('btnNextToConfig').disabled = true;
+        document.getElementById('tabConfig').disabled = true;
+      }
+    }
+
+    function randInt(min, max) { return Math.floor(Math.random() * (max - min + 1)) + min; }
+    function choice(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+    function pad(n, z) { return String(n).padStart(z, '0'); }
+
+    function suggestIterations(nVars) {
+      const table = { 0: 2000, 1: 2000, 2: 10000, 3: 50000, 4: 150000, 5: 300000, 6: 500000 };
+      if (nVars in table) return table[nVars];
+      return 500000; 
+    }
+
+    function formatInt(n) { return n.toLocaleString('en-US'); }
+
+    function applySuggestedIterations() {
+      const suggestion = suggestIterations(balanceVars.length);
+      document.getElementById('iterationsInput').value = suggestion;
+      updateConfigSummary();
+    }
+
+    function updateIterSuggestionUI() {
+      const el = document.getElementById('iterSuggestion');
+      if (!el) return;
+      const suggestion = suggestIterations(balanceVars.length);
+      const nVars = balanceVars.length;
+      el.innerHTML = `Suggested for ${nVars} variable(s): <strong>${formatInt(suggestion)}</strong> iterations ` +
+        `<a href="#" onclick="applySuggestedIterations(); return false;">(use suggestion)</a>`;
+    }
+
+    function chipRows(nArrays) {
+      if (nArrays === 8)  return 8;
+      if (nArrays === 24) return 12;
+      if (nArrays === 48) return 16;
+      let cols = Math.round(Math.sqrt(nArrays / 2)) || 1;   
+      while (cols > 1 && nArrays % cols !== 0) cols--;
+      return Math.ceil(nArrays / cols);
+    }
+
+    function getPosition(arrayIdx, nArrays) {
+      const rows = chipRows(nArrays);
+      const c = Math.ceil(arrayIdx / rows);
+      const r = arrayIdx - (c - 1) * rows;
+      return `R${pad(r, 2)}C${pad(c, 2)}`;
+    }
+
+    function generateExampleData() {
+      const total = parseInt(document.getElementById('demoTotal').value) || 96;
+      let pairPct = parseInt(document.getElementById('demoPairs').value) || 0;
+      
+      if (pairPct < 0) pairPct = 0;
+      if (pairPct > 100) pairPct = 100;
+
+      const sexo = ["M", "F"];
+      const tecido = ["Blood", "Tissue", "Plasma"];
+      const doenca = ["Control", "Case"];
+      const batch = ["B1", "B2", "B3"];
+      const rows = [];
+
+      let numPairedSamples = Math.floor(total * (pairPct / 100));
+      if (numPairedSamples % 2 !== 0) numPairedSamples--; 
+      
+      let numPairs = numPairedSamples / 2;
+      let currentPair = 1;
+
+      for (let i = 1; i <= total; i++) {
+        let pairVal = "";
+        if (numPairs > 0) {
+            pairVal = `PAR_${pad(currentPair, 3)}`;
+            if (i % 2 === 0) {
+                currentPair++;
+                numPairs--;
+            }
+        }
+
+        rows.push({
+          Sample_ID: `A${pad(i, 3)}`,
+          pair_id: pairVal,
+          Sex: choice(sexo),
+          Tissue: choice(tecido),
+          Age: randInt(25, 80),
+          Disease: choice(doenca),
+          Batch: choice(batch)
+        });
+      }
+      
+      rawData = rows;
+      allColumns = Object.keys(rows[0]);
+      detectSpecialColumns();
+      showDataPreview(rows);
+      document.getElementById('btnNextToConfig').disabled = false;
+      document.getElementById('tabConfig').disabled = false;
+      showAlert("demoControls", `${rows.length} samples generated successfully.`, "success");
+    }
+
+    function handleFileUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function (evt) {
+        const data = new Uint8Array(evt.target.result);
+        const workbook = XLSX.read(data, { type: "array" });
+        const firstSheet = workbook.SheetNames[0];
+        const sheet = workbook.Sheets[firstSheet];
+        const rows = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+        if (!rows.length) { showAlert("uploadControls", "Empty file or no data.", "danger"); return; }
+        rawData = rows;
+        allColumns = Object.keys(rows[0]);
+        detectSpecialColumns();
+        showDataPreview(rows);
+        document.getElementById('btnNextToConfig').disabled = false;
+        document.getElementById('tabConfig').disabled = false;
+        showAlert("uploadControls", `${rows.length} samples loaded from file.`, "success");
+      };
+      reader.readAsArrayBuffer(file);
+    }
+
+    function detectSpecialColumns() {
+      const idCandidates = allColumns.filter(c => /id|amostra|sample|name/i.test(c));
+      sampleIdColumn = idCandidates.length ? idCandidates[0] : allColumns[0];
+
+      const pairCandidates = allColumns.filter(c => /pair/i.test(c));
+      pairIdColumn = pairCandidates.length ? pairCandidates[0] : null;
+    }
+
+    function showDataPreview(rows) {
+      const container = document.getElementById('dataPreview');
+      const thead = document.querySelector('#previewTable thead');
+      const tbody = document.querySelector('#previewTable tbody');
+      const cols = Object.keys(rows[0]);
+      thead.innerHTML = `<tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr>`;
+      tbody.innerHTML = rows.slice(0, 10).map(r => `<tr>${cols.map(c => `<td>${r[c] ?? ""}</td>`).join('')}</tr>`).join('');
+      document.getElementById('previewCount').textContent = `${rows.length} samples (showing up to 10)`;
+      container.classList.remove('hidden');
+    }
+
+    function showAlert(containerId, message, type) {
+      const existing = document.querySelector(`#${containerId} .alert`);
+      if (existing) existing.remove();
+      const div = document.createElement('div');
+      div.className = `alert alert-${type}`;
+      div.textContent = message;
+      const container = document.getElementById(containerId);
+      container.insertAdjacentElement('afterend', div);
+      setTimeout(() => div.remove(), 5000);
+    }
+
+    function goToConfig() {
+      populateConfig();
+      switchTab('configTab');
+    }
+
+    function populateConfig() {
+      const sampleSelect = document.getElementById('sampleIdSelect');
+      sampleSelect.innerHTML = allColumns.map(c =>
+        `<option value="${c}" ${c === sampleIdColumn ? 'selected' : ''}>${c}</option>`
+      ).join('');
+
+      const pairSelect = document.getElementById('pairIdSelect');
+      pairSelect.innerHTML = `<option value="">— None —</option>` + allColumns.map(c =>
+        `<option value="${c}" ${c === pairIdColumn ? 'selected' : ''}>${c}</option>`
+      ).join('');
+
+      renderBalanceCheckboxes();
+      updateConfigSummary();
+    }
+
+    function renderBalanceCheckboxes() {
+      const checkboxContainer = document.getElementById('balanceCheckboxes');
+      checkboxContainer.innerHTML = '';
+      const excluded = new Set([sampleIdColumn, pairIdColumn].filter(Boolean));
+      
+      allColumns.forEach(col => {
+        if (excluded.has(col)) return;
+        const label = document.createElement('label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = col;
+        checkbox.checked = true;
+        
+        label.appendChild(checkbox);
+        label.appendChild(document.createTextNode(' ' + col));
+        checkboxContainer.appendChild(label);
+      });
+    }
+
+    function handleColumnChange() {
+      sampleIdColumn = document.getElementById('sampleIdSelect').value || null;
+      pairIdColumn = document.getElementById('pairIdSelect').value || null;
+      renderBalanceCheckboxes();
+      updateConfigSummary();
+    }
+
+    function updateConfigSummary() {
+      nArrays = parseInt(document.getElementById('platformSelect').value, 10);
+      iterations = parseInt(document.getElementById('iterationsInput').value, 10) || 2000;
+      balanceVars = Array.from(document.querySelectorAll('#balanceCheckboxes input:checked')).map(i => i.value);
+      
+      document.getElementById('iterationsInput').disabled = false;
+
+      const n = rawData.length;
+      const nChips = n ? Math.ceil(n / nArrays) : 0;
+      const nPlacas = n ? Math.ceil(n / 96) : 0;
+      const maxPerPlate = 96;
+      const last = n ? ((n - 1) % maxPerPlate + 1) : 0;
+      
+      document.getElementById('configSummary').innerHTML = `
+        <div class="metric"><div class="value">${n}</div><div class="label">Samples</div></div>
+        <div class="metric"><div class="value">${nArrays}</div><div class="label">Positions / Chip</div></div>
+        <div class="metric"><div class="value">${nChips}</div><div class="label">Estimated Chips</div></div>
+        <div class="metric"><div class="value">${nPlacas}</div><div class="label">Source Plates (96W)</div></div>
+        <div class="metric"><div class="value">${last}</div><div class="label">Samples in Last</div></div>
+        <div class="metric"><div class="value">YES</div><div class="label">Randomization Active</div></div>
+      `;
+
+      updateIterSuggestionUI();
+    }
+
+    function countPaired(data) {
+      if (!pairIdColumn) return 0;
+      const groups = {};
+      data.forEach(r => { 
+          if(r[pairIdColumn]) groups[r[pairIdColumn]] = (groups[r[pairIdColumn]] || 0) + 1; 
+      });
+      return Object.values(groups).filter(g => g === 2).length;
+    }
+
+    function runRandomization() {
+      if (!rawData.length) { showAlert('configTab', 'No data loaded.', 'danger'); return; }
+      if (!balanceVars.length) { showAlert('configTab', 'Select at least one variable to balance.', 'danger'); return; }
+      
+      nArrays = parseInt(document.getElementById('platformSelect').value, 10);
+      iterations = parseInt(document.getElementById('iterationsInput').value, 10) || 2000;
+      sampleIdColumn = document.getElementById('sampleIdSelect').value || null;
+      pairIdColumn = document.getElementById('pairIdSelect').value || null;
+      balanceVars = Array.from(document.querySelectorAll('#balanceCheckboxes input:checked')).map(i => i.value);
+
+      const maxPerPlate = 96;
+      const plates = [];
+      for (let i = 0; i < rawData.length; i += maxPerPlate) {
+        plates.push(rawData.slice(i, i + maxPerPlate));
+      }
+
+      randomizationResult = {
+        plates: plates.map((plateData, plateIndex) => randomizePlate(plateData, plateIndex + 1))
+      };
+
+      const totalChips = randomizationResult.plates.reduce((s, p) => s + p.nChips, 0);
+      const totalArrays = randomizationResult.plates.reduce((s, p) => s + p.assignments.length, 0);
+      const avgScore = randomizationResult.plates.reduce((s, p) => s + p.score, 0) / randomizationResult.plates.length;
+      const paired = countPaired(rawData);
+      
+      document.getElementById('resultMetrics').innerHTML = `
+        <div class="metric"><div class="value">${rawData.length}</div><div class="label">Samples</div></div>
+        <div class="metric"><div class="value">${randomizationResult.plates.length}</div><div class="label">Source Plates</div></div>
+        <div class="metric"><div class="value">${totalChips}</div><div class="label">Chips Used</div></div>
+        <div class="metric"><div class="value">${totalArrays}</div><div class="label">Positions Occupied</div></div>
+        <div class="metric"><div class="value">${avgScore.toFixed(3)}</div><div class="label">Average Score</div></div>
+        <div class="metric"><div class="value">${paired}</div><div class="label">Pairs Allocated</div></div>
+      `;
+
+      document.getElementById('tabResults').disabled = false;
+      switchTab('resultsTab');
+    }
+
+    function randomizePlate(plateData, plateNumber) {
+      const n = plateData.length;
+      const nChips = Math.ceil(n / nArrays);
+
+      let pairs = [];
+      let singles = [];
+      
+      if (pairIdColumn) {
+        const groups = {};
+        plateData.forEach(a => { 
+          const val = a[pairIdColumn];
+          if(val) {
+             groups[val] = groups[val] || []; 
+             groups[val].push(a); 
+          } else {
+             singles.push(a);
+          }
+        });
+        Object.values(groups).forEach(g => {
+          if (g.length === 2) pairs.push(g);
+          else g.forEach(s => singles.push(s));
+        });
+      } else {
+        singles = [...plateData];
+      }
+
+      function generateValidAssignment() {
+        if (pairs.length === 0) {
+            let shuffled = shuffle([...singles]);
+            let assignment = [];
+            let chipIdx = 1;
+            let currentArray = 1;
+            
+            shuffled.forEach(item => {
+                assignment.push({
+                    ...item,
+                    Placa: plateNumber, 
+                    Chip: chipIdx,
+                    arrayIdx: currentArray,
+                    Posicao: getPosition(currentArray, nArrays)
+                });
+                currentArray++;
+                if (currentArray > nArrays) {
+                    currentArray = 1;
+                    chipIdx++;
+                }
+            });
+            return assignment;
+        }
+
+        let remainingPairs = shuffle([...pairs]);
+        let remainingSingles = shuffle([...singles]);
+        let assignment = [];
+        let chipIdx = 1;
+        let totalSamplesRemaining = plateData.length;
+
+        while (totalSamplesRemaining > 0) {
+          let chunk = Math.min(nArrays, totalSamplesRemaining);
+          let slotsToFill = chunk;
+          let itemsForChip = [];
+
+          while (slotsToFill > 0) {
+            if (slotsToFill === 1) {
+              if (remainingSingles.length > 0) {
+                itemsForChip.push(remainingSingles.pop());
+                slotsToFill -= 1;
+              } else {
+                return null;
+              }
+            } else {
+              let canPickPair = remainingPairs.length > 0;
+              let canPickSingle = remainingSingles.length > 0;
+              
+              if (canPickPair && canPickSingle) {
+                let avoidSingle = (remainingSingles.length === 1 && slotsToFill % 2 === 0);
+                if (!avoidSingle && Math.random() < 0.5) {
+                    itemsForChip.push(remainingSingles.pop());
+                    slotsToFill -= 1;
+                } else {
+                    itemsForChip.push(remainingPairs.pop());
+                    slotsToFill -= 2;
+                }
+              } else if (canPickPair) {
+                itemsForChip.push(remainingPairs.pop());
+                slotsToFill -= 2;
+              } else if (canPickSingle) {
+                itemsForChip.push(remainingSingles.pop());
+                slotsToFill -= 1;
+              } else {
+                return null;
+              }
+            }
+          }
+
+          itemsForChip = shuffle(itemsForChip);
+          
+          let currentArray = 1;
+          itemsForChip.forEach(item => {
+            if (Array.isArray(item)) {
+              assignment.push({ 
+                  ...item[0], 
+                  Placa: plateNumber, 
+                  Chip: chipIdx, 
+                  arrayIdx: currentArray, 
+                  Posicao: getPosition(currentArray, nArrays)
+              });
+              currentArray++;
+              assignment.push({ 
+                  ...item[1], 
+                  Placa: plateNumber, 
+                  Chip: chipIdx, 
+                  arrayIdx: currentArray, 
+                  Posicao: getPosition(currentArray, nArrays)
+              });
+              currentArray++;
+            } else {
+              assignment.push({ 
+                  ...item, 
+                  Placa: plateNumber, 
+                  Chip: chipIdx, 
+                  arrayIdx: currentArray, 
+                  Posicao: getPosition(currentArray, nArrays)
+              });
+              currentArray++;
+            }
+          });
+
+          totalSamplesRemaining -= chunk;
+          chipIdx++;
+        }
+        return assignment;
+      }
+
+      let best = null;
+      let bestScore = Infinity;
+
+      for (let it = 0; it < iterations; it++) {
+        let assignments = null;
+        let attempts = 0;
+        while (!assignments && attempts < 100) {
+            assignments = generateValidAssignment();
+            attempts++;
+        }
+        
+        if (!assignments) continue;
+
+        const score = evaluate(assignments, nChips);
+        if (score < bestScore) {
+          bestScore = score;
+          best = assignments;
+        }
+      }
+
+      if(best) {
+          best.forEach((a, i) => {
+              const rowLetters = ["A","B","C","D","E","F","G","H"];
+              const r = i % 8;
+              const c = Math.floor(i / 8) + 1;
+              a.Well = `${rowLetters[r]}${pad(c, 2)}`;
+          });
+      } else {
+          best = [];
+      }
+
+      return { plate: plateNumber, nChips: nChips, assignments: best, score: bestScore === Infinity ? 0 : bestScore };
+    }
+
+    function shuffle(arr) {
+      const a = arr.slice();
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+      }
+      return a;
+    }
+
+    function evaluate(assignments, nChips) {
+      let chipStd = 0;
+      let arrayStd = 0;
+      
+      const safeNChips = nChips || 1;
+      const safeNArrays = nArrays || 1;
+
+      balanceVars.forEach(v => {
+        const cats = [...new Set(assignments.map(a => a[v]))];
+        
+        const chipCounts = Array.from({ length: nChips }, () => ({}));
+        const chipTotals = new Array(nChips).fill(0);
+        
+        const arrayCounts = Array.from({ length: nArrays }, () => ({}));
+        const arrayTotals = new Array(nArrays).fill(0);
+
+        assignments.forEach(a => {
+          const s = a.Chip - 1;
+          const ar = a.arrayIdx - 1;
+          chipTotals[s]++;
+          chipCounts[s][a[v]] = (chipCounts[s][a[v]] || 0) + 1;
+          arrayTotals[ar]++;
+          arrayCounts[ar][a[v]] = (arrayCounts[ar][a[v]] || 0) + 1;
+        });
+
+        cats.forEach(cat => {
+          const chipProps = chipTotals.map((total, s) => total ? (chipCounts[s][cat] || 0) / total : 0);
+          const chipMean = chipProps.reduce((a, b) => a + b, 0) / safeNChips;
+          chipStd += Math.sqrt(chipProps.reduce((a, b) => a + (b - chipMean) ** 2, 0) / safeNChips);
+
+          const arrayProps = arrayTotals.map((total, ar) => total ? (arrayCounts[ar][cat] || 0) / total : 0);
+          const arrayMean = arrayProps.reduce((a, b) => a + b, 0) / safeNArrays;
+          arrayStd += Math.sqrt(arrayProps.reduce((a, b) => a + (b - arrayMean) ** 2, 0) / safeNArrays);
+        });
+      });
+
+      return (isNaN(chipStd) ? 0 : chipStd) + (isNaN(arrayStd) ? 0 : arrayStd);
+    }
+
+    function renderAllPlates() {
+      const subtabs = document.getElementById('plateSubtabs');
+      const panels = document.getElementById('platePanels');
+      const exportContainer = document.getElementById('exportButtons');
+      subtabs.innerHTML = '';
+      panels.innerHTML = '';
+      exportContainer.innerHTML = '';
+      
+      chartRegistry.forEach(c => {
+        if (c && typeof c.destroy === 'function') c.destroy();
+      });
+      chartRegistry = [];
+
+      const expBtn = document.createElement('button');
+      expBtn.className = 'btn-success';
+      expBtn.textContent = `Export Full Spreadsheet (Excel)`;
+      expBtn.onclick = () => exportAllPlatesExcel();
+      exportContainer.appendChild(expBtn);
+
+      const zipBtn = document.createElement('button');
+      zipBtn.className = 'btn-secondary';
+      zipBtn.id = 'btnDownloadImagesZip';
+      zipBtn.textContent = `Download All Images (ZIP)`;
+      zipBtn.onclick = () => downloadAllImagesZip();
+      exportContainer.appendChild(zipBtn);
+
+      randomizationResult.plates.forEach((plate, idx) => {
+        const btn = document.createElement('button');
+        btn.className = 'subtab' + (idx === 0 ? ' active' : '');
+        btn.textContent = `Plate ${plate.plate}`;
+        btn.onclick = () => activatePlate(idx);
+        subtabs.appendChild(btn);
+
+        const panel = document.createElement('div');
+        panel.className = 'plate-panel' + (idx === 0 ? ' active' : '');
+        panel.id = `platePanel-${idx}`;
+        panel.innerHTML = buildPlateHTML(plate, idx);
+        panels.appendChild(panel);
+      });
+
+      randomizationResult.plates.forEach((plate, idx) => {
+        drawGrid(plate, idx);
+        buildCharts(plate, idx);
+      });
+    }
+
+    function activatePlate(idx) {
+      document.querySelectorAll('.subtab').forEach((b, i) => b.classList.toggle('active', i === idx));
+      document.querySelectorAll('.plate-panel').forEach((p, i) => p.classList.toggle('active', i === idx));
+      window.dispatchEvent(new Event('resize'));
+    }
+
+    function buildPlateHTML(plate, idx) {
+      const meta = `<div class="metrics">
+        <div class="metric"><div class="value">${plate.assignments.length}</div><div class="label">Samples</div></div>
+        <div class="metric"><div class="value">${plate.nChips}</div><div class="label">Chips Used</div></div>
+        <div class="metric"><div class="value">${plate.score.toFixed(3)}</div><div class="label">Plate Score</div></div>
+      </div>`;
+
+      const grid = `<div class="card"><h3>Pipetting Order (96-well Source Plate)</h3><div id="gridLegend-${idx}" class="legend"></div><div class="canvas-wrap"><canvas id="gridCanvas-${idx}" class="grid-canvas"></canvas></div></div>`;
+
+      const charts = `<div class="card"><h3>Balancing Charts</h3><div id="charts-${idx}" class="charts-grid"></div></div>`;
+
+      // Colunas técnicas de layout geradas pelo software
+      const techCols = ["Plate", "Well", "Chip", "Position"];
+      // Une as colunas técnicas com TODAS as colunas originais vindas do arquivo input
+      const tableCols = [...techCols, ...allColumns.filter(c => !techCols.includes(c))];
+
+      const rows = plate.assignments.map(a => `<tr>${tableCols.map(c => `<td>${a[c] ?? ""}</td>`).join('')}</tr>`).join('');
+      const table = `<div class="card"><h3>Final Allocation Table</h3><div class="scroll-table"><table id="resultTable-${idx}"><thead><tr>${tableCols.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
+
+      return meta + grid + charts + table;
+    }
+
+    function drawGrid(plate, idx) {
+      const canvas = document.getElementById(`gridCanvas-${idx}`);
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const cellW = 60, cellH = 40, startX = 40, startY = 40;
+      
+      canvas.width = startX + 12 * cellW + 20; 
+      canvas.height = startY + 8 * cellH + 20;
+
+      const chipsPresentes = [...new Set(plate.assignments.map(a => a.Chip))].sort((a,b) => a - b);
+      const chipColorMap = {};
+      chipsPresentes.forEach((c, i) => { chipColorMap[c] = PALETTE[i % PALETTE.length]; });
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.font = "11px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (let c = 1; c <= 12; c++) {
+        ctx.fillStyle = "#374151";
+        ctx.fillText(c.toString(), startX + (c - 1) * cellW + cellW / 2, startY - 15);
+      }
+      
+      const rowLetters = ["A","B","C","D","E","F","G","H"];
+      for (let r = 0; r < 8; r++) {
+        ctx.fillStyle = "#374151";
+        ctx.fillText(rowLetters[r], startX - 15, startY + r * cellH + cellH / 2);
+      }
+
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 12; c++) {
+          const x = startX + c * cellW;
+          const y = startY + r * cellH;
+          ctx.strokeStyle = "#e5e7eb";
+          ctx.strokeRect(x, y, cellW, cellH);
+        }
+      }
+
+      plate.assignments.forEach(a => {
+        if (!a.Well) return; 
+
+        const r = a.Well.charCodeAt(0) - 65;
+        const c = parseInt(a.Well.substring(1), 10) - 1;
+
+        const x = startX + c * cellW;
+        const y = startY + r * cellH;
+
+        ctx.fillStyle = chipColorMap[a.Chip] || "#e5e7eb";
+        ctx.fillRect(x + 1, y + 1, cellW - 2, cellH - 2);
+
+        ctx.fillStyle = "#111827";
+        let displayId = String(a[sampleIdColumn] || "");
+        if(displayId.length > 7) displayId = displayId.substring(0, 6) + '..';
+
+        ctx.fillText(displayId, x + cellW / 2, y + cellH / 2 - 6);
+        
+        if (pairIdColumn && a[pairIdColumn]) {
+            let pId = String(a[pairIdColumn]);
+            if(pId.length > 7) pId = pId.substring(0, 6) + '..';
+            ctx.font = "9px sans-serif";
+            ctx.fillText(pId, x + cellW / 2, y + cellH / 2 + 6);
+            ctx.font = "11px sans-serif";
+        }
+      });
+
+      const legend = document.getElementById(`gridLegend-${idx}`);
+      if (legend) {
+        legend.innerHTML = chipsPresentes.slice(0, 15).map(chip => `<div class="legend-item"><span class="dot" style="background:${chipColorMap[chip]}"></span>Chip ${chip}</div>`).join('');
+        if (chipsPresentes.length > 15) legend.innerHTML += `<div class="legend-item">+ ${chipsPresentes.length - 15} chips</div>`;
+      }
+    }
+
+    function buildCharts(plate, idx) {
+      const container = document.getElementById(`charts-${idx}`);
+      if (!container) return;
+      container.innerHTML = '';
+      
+      balanceVars.forEach((varName, vIdx) => {
+        const chipId = `chartChip-${idx}-v${vIdx}`;
+        const posId = `chartPos-${idx}-v${vIdx}`;
+
+        const chipBox = createChartBox(`Distribution of ${varName} by Chip`, chipId);
+        const posBox = createChartBox(`Distribution of ${varName} by Position`, posId);
+        container.appendChild(chipBox);
+        container.appendChild(posBox);
+
+        const byChip = makeProportionData(plate.assignments, varName, 'chip');
+        const byPos = makeProportionData(plate.assignments, varName, 'pos');
+
+        const chipChart = renderStackedChart(chipId, byChip, `Chip`, byChip.categories);
+        const posChart = renderStackedChart(posId, byPos, `Position on Beadchip`, byPos.categories);
+        
+        if (chipChart) chartRegistry.push(chipChart);
+        if (posChart) chartRegistry.push(posChart);
+      });
+    }
+
+    function createChartBox(title, id) {
+      const box = document.createElement('div');
+      box.className = 'chart-box';
+      box.innerHTML = `<h4>${title}</h4><div class="chart-wrapper"><canvas id="${id}"></canvas></div>`;
+      return box;
+    }
+
+    function makeProportionData(assignments, varName, axis) {
+      const categories = [...new Set(assignments.map(a => String(a[varName] ?? '(Empty)')))].sort();
+      
+      const isChip = axis === 'chip';
+      const nGroups = isChip ? Math.max(...assignments.map(a => a.Chip || 1)) : nArrays;
+      
+      const groups = isChip
+        ? Array.from({ length: nGroups }, (_, i) => `Chip ${i + 1}`)
+        : Array.from({ length: nGroups }, (_, i) => getPosition(i + 1, nArrays));
+      
+      const totals = new Array(nGroups).fill(0);
+      const counts = categories.map(() => new Array(nGroups).fill(0));
+      
+      assignments.forEach(a => {
+        const g = isChip ? (a.Chip || 1) - 1 : (a.arrayIdx || 1) - 1;
+        if (g >= 0 && g < nGroups) {
+          totals[g]++;
+          const safeCat = String(a[varName] ?? '(Empty)');
+          const c = categories.indexOf(safeCat);
+          if(c !== -1) counts[c][g]++;
+        }
+      });
+
+      const datasets = categories.map((cat, i) => ({
+        label: String(cat), 
+        data: counts[i].map((c, g) => totals[g] ? c / totals[g] : 0),
+        backgroundColor: PALETTE[i % PALETTE.length]
+      }));
+      
+      return { labels: groups, datasets, categories };
+    }
+
+    function renderStackedChart(canvasId, data, axisLabel, categories) {
+      const el = document.getElementById(canvasId);
+      if (!el) return null;
+      const ctx = el.getContext('2d');
+      return new Chart(ctx, {
+        type: 'bar',
+        data: { labels: data.labels, datasets: data.datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'right' }, title: { display: false } },
+          scales: {
+            x: { stacked: true, title: { display: true, text: axisLabel } },
+            y: { stacked: true, min: 0, max: 1, title: { display: true, text: 'Proportion' } }
+          }
+        }
+      });
+    }
+
+    function sanitizeFilename(name) {
+      return String(name).replace(/[^a-z0-9_\-]+/gi, '_');
+    }
+
+    async function downloadAllImagesZip() {
+      if (!randomizationResult || !randomizationResult.plates) return;
+
+      const zipBtn = document.getElementById('btnDownloadImagesZip');
+      const originalText = zipBtn ? zipBtn.textContent : null;
+      if (zipBtn) { zipBtn.disabled = true; zipBtn.textContent = 'Generating ZIP...'; }
+
+      try {
+        const zip = new JSZip();
+
+        randomizationResult.plates.forEach((plate, idx) => {
+          const plateFolder = zip.folder(`Plate_${sanitizeFilename(plate.plate)}`);
+
+          const gridCanvas = document.getElementById(`gridCanvas-${idx}`);
+          if (gridCanvas) {
+            const dataUrl = gridCanvas.toDataURL('image/png');
+            plateFolder.file(`Plate_${sanitizeFilename(plate.plate)}_pipetting_grid.png`, dataUrl.split(',')[1], { base64: true });
+          }
+
+          balanceVars.forEach((varName, vIdx) => {
+            const chipCanvas = document.getElementById(`chartChip-${idx}-v${vIdx}`);
+            if (chipCanvas) {
+              const dataUrl = chipCanvas.toDataURL('image/png');
+              plateFolder.file(`${sanitizeFilename(varName)}_by_Chip.png`, dataUrl.split(',')[1], { base64: true });
+            }
+            const posCanvas = document.getElementById(`chartPos-${idx}-v${vIdx}`);
+            if (posCanvas) {
+              const dataUrl = posCanvas.toDataURL('image/png');
+              plateFolder.file(`${sanitizeFilename(varName)}_by_Position.png`, dataUrl.split(',')[1], { base64: true });
+            }
+          });
+        });
+
+        const blob = await zip.generateAsync({ type: 'blob' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `Randomization_Images.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (err) {
+        console.error(err);
+        showAlert('resultsTab', 'Error generating the image ZIP.', 'danger');
+      } finally {
+        if (zipBtn) { zipBtn.disabled = false; zipBtn.textContent = originalText; }
+      }
+    }
+
+    function exportAllPlatesExcel() {
+      if (!randomizationResult || !randomizationResult.plates) return;
+      const wb = XLSX.utils.book_new();
+      
+      randomizationResult.plates.forEach(plate => {
+        // Colunas técnicas geradas
+        const techCols = ["Plate", "Well", "Chip", "Position"];
+        // Une as colunas técnicas com TODAS as colunas originais mapeadas do input
+        const headers = [...techCols, ...allColumns.filter(c => !techCols.includes(c))];
+        
+        const rows = plate.assignments.map(a => headers.map(h => a[h] ?? ""));
+        const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+        
+        XLSX.utils.book_append_sheet(wb, ws, `Plate_${plate.plate}`);
+      });
+      
+      XLSX.writeFile(wb, `Randomization_Complete_Samples.xlsx`);
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      document.getElementById('platformSelect').addEventListener('change', updateConfigSummary);
+      document.getElementById('iterationsInput').addEventListener('change', updateConfigSummary);
+      document.getElementById('balanceCheckboxes').addEventListener('change', updateConfigSummary);
+      setDataSource('demo');
+    });
+  </script>
+</body>
+</html>
