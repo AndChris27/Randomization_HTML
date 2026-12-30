@@ -122,6 +122,7 @@
     
     .instruction-list { font-size: 0.9rem; color: var(--text); margin: 0.5rem 0 0; padding-left: 1.5rem; }
     .instruction-list li { margin-bottom: 0.3rem; }
+    .subtab:not(.active) { color: #374151; }
   </style>
 </head>
 <body>
@@ -213,6 +214,11 @@
             <input id="iterationsInput" type="number" min="1" max="2000000" step="1000" value="2000" />
             <div id="iterSuggestion" class="helper"></div>
           </div>
+          <div>
+            <label for="seedInput">Random Seed</label>
+            <input id="seedInput" type="text" />
+            <div class="helper">Same file, settings and seed give the same layout. <a href="#" onclick="newSeed(); return false;">(new seed)</a></div>
+          </div>
         </div>
       </div>
 
@@ -228,13 +234,13 @@
           <h3>Analytical Pairing Column</h3>
           <label for="pairIdSelect">Select the column (optional)</label>
           <select id="pairIdSelect" onchange="handleColumnChange()"></select>
-          <div class="helper">Linked samples will be allocated to the same Chip.</div>
+          <div class="helper">Samples with the same value stay on the same Chip, whatever the size of the group.</div>
         </div>
       </div>
 
       <div class="card">
         <h3>Balancing Covariates</h3>
-        <p class="helper" style="margin-top: 0;">Select the categorical or continuous variables the algorithm should homogenize across chips.</p>
+        <p class="helper" style="margin-top: 0;">Select the variables to balance across plates, chips and positions. Numeric variables with many values, such as age, are balanced in quartiles.</p>
         <div id="balanceCheckboxes" class="checkboxes"></div>
       </div>
 
@@ -252,6 +258,8 @@
     <section id="resultsTab" class="section">
       <h2>Allocation Results</h2>
       <div id="resultMetrics" class="metrics"></div>
+
+      <div id="plateBalance"></div>
 
       <div class="subtabs" id="plateSubtabs"></div>
       <div id="platePanels"></div>
@@ -273,6 +281,7 @@
     let iterations = 2000;
     let randomizationResult = null;
     let chartRegistry = [];
+    let variableInfo = {};
 
     const PALETTE = [
       "#2563eb", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899",
@@ -307,12 +316,15 @@
 
     function randInt(min, max) { return Math.floor(Math.random() * (max - min + 1)) + min; }
     function choice(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+    function esc(v) {
+      return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
     function pad(n, z) { return String(n).padStart(z, '0'); }
 
     function suggestIterations(nVars) {
-      const table = { 0: 2000, 1: 2000, 2: 10000, 3: 50000, 4: 150000, 5: 300000, 6: 500000 };
+      const table = { 0: 2000, 1: 2000, 2: 10000, 3: 20000, 4: 50000 };
       if (nVars in table) return table[nVars];
-      return 500000; 
+      return 50000;
     }
 
     function formatInt(n) { return n.toLocaleString('en-US'); }
@@ -408,10 +420,12 @@
         const sheet = workbook.Sheets[firstSheet];
         const rows = XLSX.utils.sheet_to_json(sheet, { defval: "" });
         if (!rows.length) { showAlert("uploadControls", "Empty file or no data.", "danger"); return; }
-        rawData = rows;
-        allColumns = Object.keys(rows[0]);
+        const reserved = ["Plate", "Well", "Chip", "Position", "arrayIdx"];
+        rawData = rows.map(row => Object.fromEntries(
+          Object.entries(row).map(([k, v]) => [reserved.includes(k) ? `${k}_input` : k, v])));
+        allColumns = Object.keys(rawData[0]);
         detectSpecialColumns();
-        showDataPreview(rows);
+        showDataPreview(rawData);
         document.getElementById('btnNextToConfig').disabled = false;
         document.getElementById('tabConfig').disabled = false;
         showAlert("uploadControls", `${rows.length} samples loaded from file.`, "success");
@@ -432,8 +446,8 @@
       const thead = document.querySelector('#previewTable thead');
       const tbody = document.querySelector('#previewTable tbody');
       const cols = Object.keys(rows[0]);
-      thead.innerHTML = `<tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr>`;
-      tbody.innerHTML = rows.slice(0, 10).map(r => `<tr>${cols.map(c => `<td>${r[c] ?? ""}</td>`).join('')}</tr>`).join('');
+      thead.innerHTML = `<tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr>`;
+      tbody.innerHTML = rows.slice(0, 10).map(r => `<tr>${cols.map(c => `<td>${esc(r[c])}</td>`).join('')}</tr>`).join('');
       document.getElementById('previewCount').textContent = `${rows.length} samples (showing up to 10)`;
       container.classList.remove('hidden');
     }
@@ -457,12 +471,12 @@
     function populateConfig() {
       const sampleSelect = document.getElementById('sampleIdSelect');
       sampleSelect.innerHTML = allColumns.map(c =>
-        `<option value="${c}" ${c === sampleIdColumn ? 'selected' : ''}>${c}</option>`
+        `<option value="${esc(c)}" ${c === sampleIdColumn ? 'selected' : ''}>${esc(c)}</option>`
       ).join('');
 
       const pairSelect = document.getElementById('pairIdSelect');
       pairSelect.innerHTML = `<option value="">— None —</option>` + allColumns.map(c =>
-        `<option value="${c}" ${c === pairIdColumn ? 'selected' : ''}>${c}</option>`
+        `<option value="${esc(c)}" ${c === pairIdColumn ? 'selected' : ''}>${esc(c)}</option>`
       ).join('');
 
       renderBalanceCheckboxes();
@@ -480,10 +494,14 @@
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
         checkbox.value = col;
-        checkbox.checked = true;
+        const info = describeVariable(rawData, col);
+        checkbox.checked = info.type !== 'too-many' && info.distinct > 1;
+        const note = info.type === 'numeric' ? ' (quartiles)'
+          : info.type === 'too-many' ? ` (${info.distinct} different values, not useful for balancing)`
+          : info.distinct < 2 ? ' (only one value)' : '';
         
         label.appendChild(checkbox);
-        label.appendChild(document.createTextNode(' ' + col));
+        label.appendChild(document.createTextNode(' ' + col + note));
         checkboxContainer.appendChild(label);
       });
     }
@@ -520,266 +538,307 @@
       updateIterSuggestionUI();
     }
 
-    function countPaired(data) {
-      if (!pairIdColumn) return 0;
-      const groups = {};
-      data.forEach(r => { 
-          if(r[pairIdColumn]) groups[r[pairIdColumn]] = (groups[r[pairIdColumn]] || 0) + 1; 
-      });
-      return Object.values(groups).filter(g => g === 2).length;
-    }
-
-    function runRandomization() {
-      if (!rawData.length) { showAlert('configTab', 'No data loaded.', 'danger'); return; }
-      if (!balanceVars.length) { showAlert('configTab', 'Select at least one variable to balance.', 'danger'); return; }
-      
-      nArrays = parseInt(document.getElementById('platformSelect').value, 10);
-      iterations = parseInt(document.getElementById('iterationsInput').value, 10) || 2000;
-      sampleIdColumn = document.getElementById('sampleIdSelect').value || null;
-      pairIdColumn = document.getElementById('pairIdSelect').value || null;
-      balanceVars = Array.from(document.querySelectorAll('#balanceCheckboxes input:checked')).map(i => i.value);
-
-      const maxPerPlate = 96;
-      const plates = [];
-      for (let i = 0; i < rawData.length; i += maxPerPlate) {
-        plates.push(rawData.slice(i, i + maxPerPlate));
-      }
-
-      randomizationResult = {
-        plates: plates.map((plateData, plateIndex) => randomizePlate(plateData, plateIndex + 1))
+    // ---------- Seeded random numbers (same file + same settings + same seed = same layout) ----------
+    function makeRng(seed) {
+      let h = 2166136261;
+      for (const ch of String(seed)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); }
+      let s = h >>> 0;
+      return function () {
+        s = (s + 0x6D2B79F5) | 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
       };
-
-      const totalChips = randomizationResult.plates.reduce((s, p) => s + p.nChips, 0);
-      const totalArrays = randomizationResult.plates.reduce((s, p) => s + p.assignments.length, 0);
-      const avgScore = randomizationResult.plates.reduce((s, p) => s + p.score, 0) / randomizationResult.plates.length;
-      const paired = countPaired(rawData);
-      
-      document.getElementById('resultMetrics').innerHTML = `
-        <div class="metric"><div class="value">${rawData.length}</div><div class="label">Samples</div></div>
-        <div class="metric"><div class="value">${randomizationResult.plates.length}</div><div class="label">Source Plates</div></div>
-        <div class="metric"><div class="value">${totalChips}</div><div class="label">Chips Used</div></div>
-        <div class="metric"><div class="value">${totalArrays}</div><div class="label">Positions Occupied</div></div>
-        <div class="metric"><div class="value">${avgScore.toFixed(3)}</div><div class="label">Average Score</div></div>
-        <div class="metric"><div class="value">${paired}</div><div class="label">Pairs Allocated</div></div>
-      `;
-
-      document.getElementById('tabResults').disabled = false;
-      switchTab('resultsTab');
     }
 
-    function randomizePlate(plateData, plateNumber) {
-      const n = plateData.length;
-      const nChips = Math.ceil(n / nArrays);
-
-      let pairs = [];
-      let singles = [];
-      
-      if (pairIdColumn) {
-        const groups = {};
-        plateData.forEach(a => { 
-          const val = a[pairIdColumn];
-          if(val) {
-             groups[val] = groups[val] || []; 
-             groups[val].push(a); 
-          } else {
-             singles.push(a);
-          }
-        });
-        Object.values(groups).forEach(g => {
-          if (g.length === 2) pairs.push(g);
-          else g.forEach(s => singles.push(s));
-        });
-      } else {
-        singles = [...plateData];
-      }
-
-      function generateValidAssignment() {
-        if (pairs.length === 0) {
-            let shuffled = shuffle([...singles]);
-            let assignment = [];
-            let chipIdx = 1;
-            let currentArray = 1;
-            
-            shuffled.forEach(item => {
-                assignment.push({
-                    ...item,
-                    Placa: plateNumber, 
-                    Chip: chipIdx,
-                    arrayIdx: currentArray,
-                    Posicao: getPosition(currentArray, nArrays)
-                });
-                currentArray++;
-                if (currentArray > nArrays) {
-                    currentArray = 1;
-                    chipIdx++;
-                }
-            });
-            return assignment;
-        }
-
-        let remainingPairs = shuffle([...pairs]);
-        let remainingSingles = shuffle([...singles]);
-        let assignment = [];
-        let chipIdx = 1;
-        let totalSamplesRemaining = plateData.length;
-
-        while (totalSamplesRemaining > 0) {
-          let chunk = Math.min(nArrays, totalSamplesRemaining);
-          let slotsToFill = chunk;
-          let itemsForChip = [];
-
-          while (slotsToFill > 0) {
-            if (slotsToFill === 1) {
-              if (remainingSingles.length > 0) {
-                itemsForChip.push(remainingSingles.pop());
-                slotsToFill -= 1;
-              } else {
-                return null;
-              }
-            } else {
-              let canPickPair = remainingPairs.length > 0;
-              let canPickSingle = remainingSingles.length > 0;
-              
-              if (canPickPair && canPickSingle) {
-                let avoidSingle = (remainingSingles.length === 1 && slotsToFill % 2 === 0);
-                if (!avoidSingle && Math.random() < 0.5) {
-                    itemsForChip.push(remainingSingles.pop());
-                    slotsToFill -= 1;
-                } else {
-                    itemsForChip.push(remainingPairs.pop());
-                    slotsToFill -= 2;
-                }
-              } else if (canPickPair) {
-                itemsForChip.push(remainingPairs.pop());
-                slotsToFill -= 2;
-              } else if (canPickSingle) {
-                itemsForChip.push(remainingSingles.pop());
-                slotsToFill -= 1;
-              } else {
-                return null;
-              }
-            }
-          }
-
-          itemsForChip = shuffle(itemsForChip);
-          
-          let currentArray = 1;
-          itemsForChip.forEach(item => {
-            if (Array.isArray(item)) {
-              assignment.push({ 
-                  ...item[0], 
-                  Placa: plateNumber, 
-                  Chip: chipIdx, 
-                  arrayIdx: currentArray, 
-                  Posicao: getPosition(currentArray, nArrays)
-              });
-              currentArray++;
-              assignment.push({ 
-                  ...item[1], 
-                  Placa: plateNumber, 
-                  Chip: chipIdx, 
-                  arrayIdx: currentArray, 
-                  Posicao: getPosition(currentArray, nArrays)
-              });
-              currentArray++;
-            } else {
-              assignment.push({ 
-                  ...item, 
-                  Placa: plateNumber, 
-                  Chip: chipIdx, 
-                  arrayIdx: currentArray, 
-                  Posicao: getPosition(currentArray, nArrays)
-              });
-              currentArray++;
-            }
-          });
-
-          totalSamplesRemaining -= chunk;
-          chipIdx++;
-        }
-        return assignment;
-      }
-
-      let best = null;
-      let bestScore = Infinity;
-
-      for (let it = 0; it < iterations; it++) {
-        let assignments = null;
-        let attempts = 0;
-        while (!assignments && attempts < 100) {
-            assignments = generateValidAssignment();
-            attempts++;
-        }
-        
-        if (!assignments) continue;
-
-        const score = evaluate(assignments, nChips);
-        if (score < bestScore) {
-          bestScore = score;
-          best = assignments;
-        }
-      }
-
-      if(best) {
-          best.forEach((a, i) => {
-              const rowLetters = ["A","B","C","D","E","F","G","H"];
-              const r = i % 8;
-              const c = Math.floor(i / 8) + 1;
-              a.Well = `${rowLetters[r]}${pad(c, 2)}`;
-          });
-      } else {
-          best = [];
-      }
-
-      return { plate: plateNumber, nChips: nChips, assignments: best, score: bestScore === Infinity ? 0 : bestScore };
+    function newSeed() {
+      document.getElementById('seedInput').value = randInt(100000, 999999);
     }
 
-    function shuffle(arr) {
+    function shuffle(arr, rng) {
       const a = arr.slice();
       for (let i = a.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
+        const j = Math.floor(rng() * (i + 1));
         [a[i], a[j]] = [a[j], a[i]];
       }
       return a;
     }
 
-    function evaluate(assignments, nChips) {
-      let chipStd = 0;
-      let arrayStd = 0;
-      
-      const safeNChips = nChips || 1;
-      const safeNArrays = nArrays || 1;
+    // ---------- Categories used for balancing ----------
+    function isMissing(v) {
+      return v === null || v === undefined || /^\s*(na|n\/a|nan)?\s*$/i.test(String(v));
+    }
 
-      balanceVars.forEach(v => {
-        const cats = [...new Set(assignments.map(a => a[v]))];
-        
-        const chipCounts = Array.from({ length: nChips }, () => ({}));
-        const chipTotals = new Array(nChips).fill(0);
-        
-        const arrayCounts = Array.from({ length: nArrays }, () => ({}));
-        const arrayTotals = new Array(nArrays).fill(0);
+    function toNumber(v) {
+      if (typeof v === 'number') return v;
+      const s = String(v).trim();
+      return /^-?\d+([.,]\d+)?$/.test(s) ? Number(s.replace(',', '.')) : NaN;
+    }
 
-        assignments.forEach(a => {
-          const s = a.Chip - 1;
-          const ar = a.arrayIdx - 1;
-          chipTotals[s]++;
-          chipCounts[s][a[v]] = (chipCounts[s][a[v]] || 0) + 1;
-          arrayTotals[ar]++;
-          arrayCounts[ar][a[v]] = (arrayCounts[ar][a[v]] || 0) + 1;
-        });
+    // Numeric columns with many distinct values are balanced in quartiles.
+    // Everything else is balanced by category.
+    function describeVariable(rows, name) {
+      const present = rows.map(r => r[name]).filter(v => !isMissing(v));
+      const nums = present.map(toNumber);
+      const allNumeric = present.length > 0 && nums.every(x => Number.isFinite(x));
+      const distinct = new Set(present.map(v => String(v).trim())).size;
+      const hasDecimals = allNumeric && nums.some(x => !Number.isInteger(x));
 
-        cats.forEach(cat => {
-          const chipProps = chipTotals.map((total, s) => total ? (chipCounts[s][cat] || 0) / total : 0);
-          const chipMean = chipProps.reduce((a, b) => a + b, 0) / safeNChips;
-          chipStd += Math.sqrt(chipProps.reduce((a, b) => a + (b - chipMean) ** 2, 0) / safeNChips);
+      if (allNumeric && distinct > (hasDecimals ? 4 : 10)) {
+        const sorted = nums.slice().sort((a, b) => a - b);
+        const cuts = [...new Set([1, 2, 3].map(k => sorted[Math.ceil(sorted.length * k / 4) - 1]))]
+          .filter(c => c < sorted[sorted.length - 1]);
+        const binOf = x => cuts.filter(c => x > c).length;
+        const labels = [];
+        for (let b = 0; b <= cuts.length; b++) {
+          const inBin = sorted.filter(x => binOf(x) === b);
+          labels.push(`Q${b + 1}: ${inBin[0]} to ${inBin[inBin.length - 1]}`);
+        }
+        return { name, type: 'numeric', distinct, label: v => isMissing(v) ? '(Missing)' : labels[binOf(toNumber(v))] };
+      }
+      const tooMany = distinct > 10 && distinct > present.length / 3;
+      return { name, type: tooMany ? 'too-many' : 'categorical', distinct, label: v => isMissing(v) ? '(Missing)' : String(v).trim() };
+    }
 
-          const arrayProps = arrayTotals.map((total, ar) => total ? (arrayCounts[ar][cat] || 0) / total : 0);
-          const arrayMean = arrayProps.reduce((a, b) => a + b, 0) / safeNArrays;
-          arrayStd += Math.sqrt(arrayProps.reduce((a, b) => a + (b - arrayMean) ** 2, 0) / safeNArrays);
-        });
+    // ---------- Layout ----------
+    // Samples that share a value in the pairing column form one unit and are never separated.
+    function makeUnits(rows, pairCol) {
+      const groups = new Map();
+      const units = [];
+      rows.forEach((r, i) => {
+        if (pairCol && !isMissing(r[pairCol])) {
+          const key = String(r[pairCol]).trim();
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(i);
+        } else {
+          units.push([i]);
+        }
       });
+      return [...groups.values(), ...units];
+    }
 
-      return (isNaN(chipStd) ? 0 : chipStd) + (isNaN(arrayStd) ? 0 : arrayStd);
+    function capacities(n, size) {
+      const caps = [];
+      for (let left = n; left > 0; left -= size) caps.push(Math.min(size, left));
+      return caps;
+    }
+
+    // Randomly fills bins (plates or chips) without splitting any unit. Returns null if they do not fit.
+    function allocateUnits(units, caps, rng) {
+      const bins = caps.map(() => []);
+      const room = caps.slice();
+      const linked = shuffle(units.filter(u => u.length > 1), rng).sort((a, b) => b.length - a.length);
+      for (const u of linked) {
+        let total = 0;
+        for (const r of room) if (r >= u.length) total += r;
+        if (!total) return null;
+        let pick = rng() * total;
+        let b = -1;
+        for (let k = 0; k < room.length; k++) {
+          if (room[k] < u.length) continue;
+          b = k;
+          pick -= room[k];
+          if (pick < 0) break;
+        }
+        bins[b].push(u);
+        room[b] -= u.length;
+      }
+      const singles = shuffle(units.filter(u => u.length === 1), rng);
+      let b = 0;
+      for (const u of singles) {
+        while (b < room.length && room[b] === 0) b++;
+        if (b === room.length) return null;
+        bins[b].push(u);
+        room[b]--;
+      }
+      return bins;
+    }
+
+    // Average imbalance score: standard deviation of each category's proportion across groups, summed.
+    function proportionSpread(counts, totals, nGroups, nCats) {
+      let sum = 0;
+      for (let c = 0; c < nCats; c++) {
+        let mean = 0;
+        for (let g = 0; g < nGroups; g++) mean += totals[g] ? counts[g * nCats + c] / totals[g] : 0;
+        mean /= nGroups;
+        let sq = 0;
+        for (let g = 0; g < nGroups; g++) {
+          const p = totals[g] ? counts[g * nCats + c] / totals[g] : 0;
+          sq += (p - mean) * (p - mean);
+        }
+        sum += Math.sqrt(sq / nGroups);
+      }
+      return sum;
+    }
+
+    function encode(rows, variables) {
+      return variables.map(v => {
+        const index = new Map();
+        const codes = rows.map(r => {
+          const l = v.label(r[v.name]);
+          if (!index.has(l)) index.set(l, index.size);
+          return index.get(l);
+        });
+        return { codes, nCats: index.size };
+      });
+    }
+
+    // Step 1: split the samples between plates. Uses a chi-square score, so a smaller last plate is handled fairly.
+    function splitIntoPlates(units, n, encoded, tries, rng) {
+      const caps = capacities(n, 96);
+      if (caps.length === 1) return [units];
+      let best = null;
+      let bestScore = Infinity;
+      for (let t = 0; t < tries; t++) {
+        const bins = allocateUnits(units, caps, rng);
+        if (!bins) continue;
+        let score = 0;
+        for (const e of encoded) {
+          const total = new Array(e.nCats).fill(0);
+          const obs = bins.map(units => {
+            const k = new Array(e.nCats).fill(0);
+            for (const u of units) for (const i of u) { k[e.codes[i]]++; total[e.codes[i]]++; }
+            return k;
+          });
+          obs.forEach((k, p) => k.forEach((x, c) => {
+            const expected = total[c] * caps[p] / n;
+            score += (x - expected) * (x - expected) / expected;
+          }));
+        }
+        if (score < bestScore) { bestScore = score; best = bins; }
+      }
+      return best;
+    }
+
+    // Step 2: inside one plate, choose chip and position.
+    function layoutPlate(units, encoded, nArrays, tries, rng) {
+      const n = units.reduce((s, u) => s + u.length, 0);
+      const caps = capacities(n, nArrays);
+      const nChips = caps.length;
+      const posTotals = new Array(nArrays).fill(0);
+      caps.forEach(c => { for (let p = 0; p < c; p++) posTotals[p]++; });
+      const chipCounts = encoded.map(e => new Int32Array(nChips * e.nCats));
+      const posCounts = encoded.map(e => new Int32Array(nArrays * e.nCats));
+
+      let best = null;
+      let bestScore = Infinity;
+      let failures = 0;
+      for (let t = 0; t < tries; t++) {
+        const bins = allocateUnits(units, caps, rng);
+        if (!bins) { if (!best && ++failures >= 5000) break; continue; }
+        const chips = bins.map(b => shuffle(b, rng).flat());
+        let score = 0;
+        for (let v = 0; v < encoded.length; v++) {
+          const { codes, nCats } = encoded[v];
+          const cc = chipCounts[v].fill(0);
+          const pc = posCounts[v].fill(0);
+          for (let c = 0; c < nChips; c++) {
+            const list = chips[c];
+            for (let p = 0; p < list.length; p++) {
+              const k = codes[list[p]];
+              cc[c * nCats + k]++;
+              pc[p * nCats + k]++;
+            }
+          }
+          score += proportionSpread(cc, caps, nChips, nCats) + proportionSpread(pc, posTotals, nArrays, nCats);
+        }
+        if (score < bestScore) { bestScore = score; best = chips; }
+      }
+      return best && { chips: best, score: bestScore };
+    }
+
+    function computeLayout({ rows, variables, pairCol, nArrays, iterations, seed }) {
+      const rng = makeRng(seed);
+      const units = makeUnits(rows, pairCol);
+      const largest = Math.max(...units.map(u => u.length));
+      if (largest > nArrays) {
+        throw new Error(`A linked group has ${largest} samples, but each chip has only ${nArrays} positions.`);
+      }
+      const encoded = encode(rows, variables);
+      const plateUnits = splitIntoPlates(units, rows.length, encoded, Math.max(2000, Math.min(iterations, 20000)), rng);
+      const noFit = 'The linked groups do not fit in the chips without being separated. Check the pairing column or choose another BeadChip.';
+      if (!plateUnits) throw new Error(noFit);
+
+      const plates = plateUnits.map((units, k) => {
+        const best = layoutPlate(units, encoded, nArrays, iterations, rng);
+        if (!best) throw new Error(noFit);
+        const assignments = [];
+        best.chips.forEach((list, c) => list.forEach((i, p) => {
+          const w = assignments.length;
+          assignments.push({
+            ...rows[i],
+            Plate: k + 1,
+            Well: 'ABCDEFGH'[w % 8] + pad(Math.floor(w / 8) + 1, 2),
+            Chip: c + 1,
+            Position: getPosition(p + 1, nArrays),
+            arrayIdx: p + 1
+          });
+        }));
+        return { plate: k + 1, nChips: best.chips.length, assignments, score: best.score };
+      });
+      return { plates, linkedGroups: units.filter(u => u.length > 1).length };
+    }
+
+    // ---------- Run ----------
+    function countPaired(data) {
+      return makeUnits(data, pairIdColumn).filter(u => u.length > 1).length;
+    }
+
+    function runRandomization() {
+      if (!rawData.length) { showAlert('configSummary', 'No data loaded.', 'danger'); return; }
+      updateConfigSummary();
+      if (!balanceVars.length) { showAlert('configSummary', 'Select at least one variable to balance.', 'danger'); return; }
+      const seedEl = document.getElementById('seedInput');
+      if (!seedEl.value.trim()) newSeed();
+      const seed = seedEl.value.trim();
+
+      const btn = document.getElementById('btnRun');
+      const text = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Running...';
+      setTimeout(() => {
+        try {
+          variableInfo = Object.fromEntries(balanceVars.map(v => [v, describeVariable(rawData, v)]));
+          const variables = balanceVars.map(v => variableInfo[v]);
+          randomizationResult = computeLayout({ rows: rawData, variables, pairCol: pairIdColumn, nArrays, iterations, seed });
+          randomizationResult.run = { seed, iterations, nArrays, pairCol: pairIdColumn, sampleCol: sampleIdColumn, variables, date: new Date().toISOString() };
+          showResultMetrics();
+          document.getElementById('tabResults').disabled = false;
+          switchTab('resultsTab');
+        } catch (err) {
+          console.error(err);
+          showAlert('configSummary', err.message, 'danger');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = text;
+        }
+      }, 30);
+    }
+
+    function showResultMetrics() {
+      const { plates, linkedGroups, run } = randomizationResult;
+      const sum = f => plates.reduce((s, p) => s + f(p), 0);
+      const metric = (v, l) => `<div class="metric"><div class="value">${esc(v)}</div><div class="label">${l}</div></div>`;
+      document.getElementById('resultMetrics').innerHTML =
+        metric(sum(p => p.assignments.length), 'Samples') +
+        metric(plates.length, 'Source Plates') +
+        metric(sum(p => p.nChips), 'Chips Used') +
+        metric((sum(p => p.score) / plates.length).toFixed(3), 'Average Score (lower is better)') +
+        metric(linkedGroups, 'Linked Groups Kept Together') +
+        metric(run.seed, 'Seed');
+
+      const box = document.getElementById('plateBalance');
+      if (plates.length < 2) { box.innerHTML = ''; return; }
+      const head = `<tr><th>Variable</th><th>Category</th>${plates.map(p => `<th>Plate ${p.plate}</th>`).join('')}</tr>`;
+      const body = run.variables.map(v => {
+        const label = a => v.label(a[v.name]);
+        const cats = [...new Set(plates.flatMap(p => p.assignments.map(label)))].sort();
+        return cats.map(c => `<tr><td>${esc(v.name)}</td><td>${esc(c)}</td>${plates.map(p => {
+          const k = p.assignments.filter(a => label(a) === c).length;
+          return `<td>${k} (${(100 * k / p.assignments.length).toFixed(0)}%)</td>`;
+        }).join('')}</tr>`).join('');
+      }).join('');
+      box.innerHTML = `<div class="card"><h3>Balance Across Plates</h3><div class="scroll-table"><table><thead>${head}</thead><tbody>${body}</tbody></table></div></div>`;
     }
 
     function renderAllPlates() {
@@ -850,8 +909,8 @@
       // Une as colunas técnicas com TODAS as colunas originais vindas do arquivo input
       const tableCols = [...techCols, ...allColumns.filter(c => !techCols.includes(c))];
 
-      const rows = plate.assignments.map(a => `<tr>${tableCols.map(c => `<td>${a[c] ?? ""}</td>`).join('')}</tr>`).join('');
-      const table = `<div class="card"><h3>Final Allocation Table</h3><div class="scroll-table"><table id="resultTable-${idx}"><thead><tr>${tableCols.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
+      const rows = plate.assignments.map(a => `<tr>${tableCols.map(c => `<td>${esc(a[c])}</td>`).join('')}</tr>`).join('');
+      const table = `<div class="card"><h3>Final Allocation Table</h3><div class="scroll-table"><table id="resultTable-${idx}"><thead><tr>${tableCols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
 
       return meta + grid + charts + table;
     }
@@ -956,12 +1015,13 @@
     function createChartBox(title, id) {
       const box = document.createElement('div');
       box.className = 'chart-box';
-      box.innerHTML = `<h4>${title}</h4><div class="chart-wrapper"><canvas id="${id}"></canvas></div>`;
+      box.innerHTML = `<h4>${esc(title)}</h4><div class="chart-wrapper"><canvas id="${id}"></canvas></div>`;
       return box;
     }
 
     function makeProportionData(assignments, varName, axis) {
-      const categories = [...new Set(assignments.map(a => String(a[varName] ?? '(Empty)')))].sort();
+      const label = variableInfo[varName].label;
+      const categories = [...new Set(assignments.map(a => label(a[varName])))].sort();
       
       const isChip = axis === 'chip';
       const nGroups = isChip ? Math.max(...assignments.map(a => a.Chip || 1)) : nArrays;
@@ -977,7 +1037,7 @@
         const g = isChip ? (a.Chip || 1) - 1 : (a.arrayIdx || 1) - 1;
         if (g >= 0 && g < nGroups) {
           totals[g]++;
-          const safeCat = String(a[varName] ?? '(Empty)');
+          const safeCat = label(a[varName]);
           const c = categories.indexOf(safeCat);
           if(c !== -1) counts[c][g]++;
         }
@@ -1081,6 +1141,19 @@
         XLSX.utils.book_append_sheet(wb, ws, `Plate_${plate.plate}`);
       });
       
+      const run = randomizationResult.run;
+      const info = [
+        ["Seed", run.seed],
+        ["Iterations", run.iterations],
+        ["Positions per chip", run.nArrays],
+        ["Sample ID column", run.sampleCol],
+        ["Pairing column", run.pairCol || "None"],
+        ["Balanced variables", run.variables.map(v => v.type === 'numeric' ? `${v.name} (quartiles)` : v.name).join(", ")],
+        ["Average score", randomizationResult.plates.reduce((s, p) => s + p.score, 0) / randomizationResult.plates.length],
+        ["Date", run.date]
+      ];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(info), "Run_Info");
+
       XLSX.writeFile(wb, `Randomization_Complete_Samples.xlsx`);
     }
 
@@ -1088,6 +1161,7 @@
       document.getElementById('platformSelect').addEventListener('change', updateConfigSummary);
       document.getElementById('iterationsInput').addEventListener('change', updateConfigSummary);
       document.getElementById('balanceCheckboxes').addEventListener('change', updateConfigSummary);
+      newSeed();
       setDataSource('demo');
     });
   </script>
